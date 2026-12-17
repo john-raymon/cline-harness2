@@ -11,7 +11,7 @@ import type { HarnessTree } from "../domain/schemas.ts"
  * read them. So this is the one place in the project that writes to the operator's workspace, and it earns
  * that by being narrow:
  *
- * 1. **Only harness text.** `.clinerules/**`, `EXPERIENCE.md`, `LongTermMEMORY.md`, `systemprompt.md`. Never
+ * 1. **Only harness text.** `.clinerules/**`, `LongTermMEMORY.md`, `systemprompt.md`. Never
  *    `tools/**` or `.cline/skills/**` — the first changes what the model may call, the second installs code.
  * 2. **Only what actually moved.** A file whose bytes are unchanged is reported as unchanged and not
  *    rewritten, so a no-op run does not touch modification times.
@@ -24,7 +24,7 @@ import type { HarnessTree } from "../domain/schemas.ts"
 /** Paths this module is willing to write. A prefix match, not a glob: `startsWith` cannot be tricked. */
 export const WRITE_BACK_PREFIXES = [".clinerules/"] as const
 /** Exact paths this module is willing to write. */
-export const WRITE_BACK_PATHS = ["EXPERIENCE.md", "LongTermMEMORY.md", "systemprompt.md"] as const
+export const WRITE_BACK_PATHS = ["LongTermMEMORY.md", "systemprompt.md"] as const
 /**
  * Harness text this module refuses even though the prefix above would allow it.
  *

@@ -206,13 +206,12 @@ describe("review regressions", () => {
     )
   })
 
-  it("removes a stale memory file when the library is empty", () => {
-    const stale = { "core.md": "x\n", [LESSON_LIBRARY_PATH]: "old lessons\n" }
-    const emptied = applyLessonLibrary(stale, EMPTY_LIBRARY)
-    assert.ok(!Object.hasOwn(emptied, LESSON_LIBRARY_PATH))
-    assert.equal(emptied["core.md"], "x\n")
+  it("leaves a captured memory file alone when the library is empty", () => {
+    const captured = { "core.md": "x\n", [LESSON_LIBRARY_PATH]: "old lessons\n" }
+    assert.equal(applyLessonLibrary(captured, EMPTY_LIBRARY), captured)
+    assert.equal(captured[LESSON_LIBRARY_PATH], "old lessons\n")
 
     const clean = { "core.md": "x\n" }
-    assert.equal(applyLessonLibrary(clean, EMPTY_LIBRARY), clean, "nothing to remove, same object back")
+    assert.equal(applyLessonLibrary(clean, EMPTY_LIBRARY), clean, "same object back")
   })
 })

@@ -109,7 +109,7 @@ describe("component manifest (pre-flight)", () => {
     const validated = validateComponents(DEFAULT_COMPONENTS)
     assert.deepEqual(
       validated.map((component) => component.id),
-      ["clinerules", "experience", "skills", "instructions", "tools"],
+      ["clinerules", "memory", "skills", "instructions", "tools"],
     )
     assert.ok(validated.every((component) => component.required === false))
   })
@@ -213,6 +213,27 @@ describe("capturing a repository it does not own", () => {
       ],
     )
     assert.deepEqual(result.excluded, [])
+  })
+
+  it("captures LongTermMEMORY.md by default and never EXPERIENCE.md", async () => {
+    const repo = await initRepo()
+    await put(repo, "LongTermMEMORY.md", "# memory\n")
+    await put(repo, "EXPERIENCE.md", "# improver log\n")
+    const ssot = await initSsot()
+
+    const result = await captureBaseline({ repoDir: repo, ssotRoot: ssot })
+
+    assert.deepEqual(Object.keys(result.tree), ["LongTermMEMORY.md"])
+    assert.deepEqual(
+      result.components.map((component) => [component.id, component.present]),
+      [
+        ["clinerules", false],
+        ["memory", true],
+        ["skills", false],
+        ["instructions", false],
+        ["tools", false],
+      ],
+    )
     assert.equal(result.version, 1)
   })
 

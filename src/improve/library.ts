@@ -163,11 +163,10 @@ function oneLine(text: string): string {
 /** Feed the library into a tree as its memory file. */
 export function applyLessonLibrary(tree: HarnessTree, library: LessonLibrary): HarnessTree {
   if (library.entries.length === 0) {
-    // An empty library means no file. Leaving a stale one behind would keep feeding the prompt lessons
-    // the library no longer holds.
-    if (!Object.hasOwn(tree, LESSON_LIBRARY_PATH)) return tree
-    const { [LESSON_LIBRARY_PATH]: _removed, ...rest } = tree
-    return rest
+    // An empty library leaves the tree alone. `LongTermMEMORY.md` is a captured component now (and a
+    // proposal may have patched it), so removing it here would drop repo-owned memory the loop never
+    // owned. While lessons exist the render still replaces the body, until the experience log takes over.
+    return tree
   }
   return { ...tree, [LESSON_LIBRARY_PATH]: renderLongTermMemory(library) }
 }

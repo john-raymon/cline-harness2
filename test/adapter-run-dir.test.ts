@@ -37,7 +37,7 @@ async function codeOf(operation: Promise<unknown>): Promise<string> {
 }
 
 const TREE: HarnessTree = {
-  "EXPERIENCE.md": "# lessons\n",
+  "LongTermMEMORY.md": "# lessons\n",
   ".clinerules/rules.md": "rules\n",
 }
 

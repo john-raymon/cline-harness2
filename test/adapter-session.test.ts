@@ -42,7 +42,7 @@ afterEach(async () => {
 })
 
 const TREE: HarnessTree = {
-  "EXPERIENCE.md": "# lessons\n",
+  "LongTermMEMORY.md": "# lessons\n",
   ".clinerules/rules.md": "rules\n",
   "systemprompt.md": "Be brief.\n",
 }

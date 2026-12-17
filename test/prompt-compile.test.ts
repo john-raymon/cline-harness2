@@ -9,7 +9,7 @@ import { PromptError } from "../src/prompt/errors.ts"
 const BASE_TREE: HarnessTree = {
   ".clinerules/b.md": "second rule\n",
   ".clinerules/a.md": "first rule\n",
-  "EXPERIENCE.md": "# lessons\n",
+  "LongTermMEMORY.md": "# lessons\n",
   "systemprompt.md": "Be brief.\n",
   "README.md": "not part of the harness prompt\n",
   "tools/run_commands.md": "Run shell commands.\n",
@@ -66,6 +66,18 @@ describe("slice assembly", () => {
     assert.equal(without.compiledPromptHash, compile({ "systemprompt.md": "Be brief.\n" }).compiledPromptHash)
   })
 
+  it("keeps EXPERIENCE.md out of the memory slice and the compiled prompt", () => {
+    const prompt = compile({
+      ".clinerules/rules.md": "r\n",
+      "EXPERIENCE.md": "# secret improver log\n",
+    })
+    assert.deepEqual(
+      prompt.slices.map((slice) => slice.id),
+      ["core", "rules"],
+    )
+    assert.equal(prompt.systemPrompt.includes("secret improver log"), false)
+  })
+
   it("keeps the tool inventory and skills out of the prompt text", () => {
     const prompt = compile()
     assert.equal(prompt.systemPrompt.includes("Run shell commands."), false)
@@ -104,7 +116,7 @@ describe("prompt identity", () => {
   it("changes it when a file joins a slice or a whole slice appears", () => {
     const base = compile()
     const extraRule = compile({ ...BASE_TREE, ".clinerules/c.md": "third\n" })
-    const extraMemory = compile({ ...BASE_TREE, "EXPERIENCE.md": "# lessons\n- one more\n" })
+    const extraMemory = compile({ ...BASE_TREE, "LongTermMEMORY.md": "# lessons\n- one more\n" })
     const newSlice = compile({ ".clinerules/a.md": "only rules\n" })
     for (const other of [extraRule, extraMemory, newSlice]) {
       assert.notEqual(other.compiledPromptHash, base.compiledPromptHash)
