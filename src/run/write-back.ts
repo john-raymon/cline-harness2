@@ -205,7 +205,7 @@ const MAX_PRUNE_DEPTH = 16
  * symlink), and always before the repository root — an "improvement" that removed the repository would
  * be the last thing this module ever did.
  */
-async function pruneEmptyDirs(startDir: string, repoReal: string): Promise<void> {
+export async function pruneEmptyDirs(startDir: string, repoReal: string): Promise<void> {
   const roots = WRITE_BACK_PREFIXES.map((prefix) => prefix.replace(/\/$/, ""))
   let current = path.resolve(startDir)
   for (let depth = 0; depth < MAX_PRUNE_DEPTH; depth += 1) {
