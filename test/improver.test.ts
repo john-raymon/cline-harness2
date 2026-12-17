@@ -152,6 +152,20 @@ describe("proposeImprovement", () => {
     assert.equal(result.tree["core.md"], TREE["core.md"])
   })
 
+  it("sends prior experience after the harness and the evidence", async () => {
+    const script = scripted([geminiAnswer(block("rules/b.md", "cite every row\n"))])
+    await proposeImprovement({
+      improver: oracleRoles(geminiClient(script)).improver,
+      tree: TREE,
+      evidence: [{ path: "evidence/attempt-1.md", body: "the run forgot to cite\n" }],
+      experience: [{ path: "experience/base/EXPERIENCE.md", body: "prior note body\n" }],
+    })
+
+    const prompt = script.requests[0]?.stdin ?? ""
+    assert.ok(prompt.includes("prior note body"))
+    assert.ok(prompt.indexOf("the run forgot to cite") < prompt.indexOf("prior note body"))
+  })
+
   it("refuses a rewrite rather than applying it", async () => {
     const everywhere = Object.keys(TREE)
       .map((path) => block(path, `rewritten ${path}\n`))

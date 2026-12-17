@@ -22,6 +22,8 @@ export interface ProposeImprovementInput {
   readonly tree: HarnessTree
   /** Execution rows, attempt records, or any other evidence, as raw files. May be empty on `e_0`. */
   readonly evidence: readonly RawContextSource[]
+  /** Prior improver notes (`EXPERIENCE.md` bodies), improver metadata that is never part of the tree. */
+  readonly experience?: readonly RawContextSource[]
   readonly ask?: string
   readonly timeoutMs?: number
 }
@@ -82,9 +84,9 @@ export async function proposeImprovement(
 ): Promise<ImprovementProposal> {
   const reply = await input.improver.propose({
     ask: composeImproverAsk(input.ask),
-    // The whole harness, verbatim, plus whatever evidence the run has. An Improver shown a summary of
-    // `e_k` can only propose edits to the summary.
-    context: [...harnessEntries(input.tree), ...input.evidence],
+    // The whole harness, verbatim, plus whatever evidence the run has, plus the prior experience notes.
+    // An Improver shown a summary of `e_k` can only propose edits to the summary.
+    context: [...harnessEntries(input.tree), ...input.evidence, ...(input.experience ?? [])],
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })
   return acceptProposal(reply, input.tree)
