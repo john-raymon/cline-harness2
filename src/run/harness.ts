@@ -11,7 +11,8 @@ import {
   type SessionBootstrapRecord,
 } from "../adapter/session.ts"
 import { captureBaseline, type BaselineCapture } from "../baseline/capture.ts"
-import { baselineFingerprintSchema, baselineShaOf } from "../baseline/fingerprint.ts"
+import { DEFAULT_COMPONENTS, componentsOfTree, type ComponentSpec } from "../baseline/components.ts"
+import { baselineFingerprintSchema, baselineShaOf, manifestShaOf } from "../baseline/fingerprint.ts"
 import { canonicalSha256 } from "../domain/canonical.ts"
 import { compactContext, recordOverflowRecovery } from "../context/compact.ts"
 import { detectContext, type ContextAssessment } from "../context/detector.ts"
@@ -408,7 +409,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
             // Restore the harness that was measured, and re-render it. Lessons filed during the run are
             // not part of the edit being undone: they live in the run's experience notes, not in the tree.
             tree = pending.tree
-            baseline = rebaseBaseline(pending.baseline, tree)
+            baseline = rebaseBaseline(pending.baseline, tree, captured.components)
             compiled = compilePrompt({ tree, task: input.task })
             inventoryHash = buildToolInventory(tree).hash
           }
@@ -503,7 +504,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
             baseline,
           }
           tree = proposal.tree
-          baseline = rebaseBaseline(baseline, tree)
+          baseline = rebaseBaseline(baseline, tree, captured.components)
           compiled = compilePrompt({ tree, task: input.task })
           inventoryHash = buildToolInventory(tree).hash
           accepted = true
@@ -685,9 +686,23 @@ function evidenceOf(
  * Without this the second execution would mount a tree its baseline never captured, and
  * `verifyHarnessBaseline` would refuse it — correctly, but only after the improvement had been recorded.
  */
-export function rebaseBaseline(previous: HarnessBaseline, tree: HarnessTree): HarnessBaseline {
+export function rebaseBaseline(
+  previous: HarnessBaseline,
+  tree: HarnessTree,
+  components: readonly Pick<ComponentSpec, "id" | "path" | "kind" | "required">[] = DEFAULT_COMPONENTS,
+): HarnessBaseline {
+  // Adding or removing a file changes what the manifest claims about the repository, not only the
+  // bytes: recompute presence so `manifestSha` stays honest. On an unchanged key set the manifest is
+  // left exactly as capture recorded it (a directory that existed empty is still present at capture).
+  const keysMoved =
+    Object.keys(previous.tree).length !== Object.keys(tree).length ||
+    Object.keys(tree).some((key) => !Object.hasOwn(previous.tree, key))
+  const manifestSha = keysMoved
+    ? manifestShaOf(componentsOfTree(tree, components))
+    : previous.fingerprint.manifestSha
   const fingerprint = baselineFingerprintSchema.parse({
     ...previous.fingerprint,
+    manifestSha,
     treeSha: canonicalSha256(tree),
   })
   return { tree, baselineSha: baselineShaOf(fingerprint), fingerprint }

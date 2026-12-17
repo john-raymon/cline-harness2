@@ -1,5 +1,6 @@
-import { relPathSchema } from "../domain/schemas.ts"
+import { relPathSchema, type HarnessTree } from "../domain/schemas.ts"
 import { BaselineError } from "./errors.ts"
+import type { ManifestEntry } from "./fingerprint.ts"
 
 /**
  * Which parts of a repository make up its harness.
@@ -53,6 +54,37 @@ export const DEFAULT_COMPONENTS: readonly ComponentSpec[] = [
   { id: "instructions", path: "systemprompt.md", kind: "file" },
   { id: "tools", path: "tools", kind: "directory" },
 ]
+
+/** Is this component present in the tree? A directory counts when at least one file under it is. */
+export function componentPresentInTree(
+  tree: HarnessTree,
+  component: { readonly path: string; readonly kind: "file" | "directory" },
+): boolean {
+  if (component.kind === "file") return Object.hasOwn(tree, component.path)
+  const prefix = `${component.path}/`
+  return Object.keys(tree).some((key) => key.startsWith(prefix))
+}
+
+/**
+ * Manifest entries for a tree, from the declared components.
+ *
+ * Uses the mapping capture applies at `e_0`, so a rebase after a file is added or deleted can recompute
+ * `manifestSha` from presence instead of keeping a statement about the repository that is no longer true.
+ * A manifest cannot tell an empty directory from an absent one — a tree has no empty directories — so
+ * presence derived here is about files, which is the only thing a tree records.
+ */
+export function componentsOfTree(
+  tree: HarnessTree,
+  components: readonly Pick<ComponentSpec, "id" | "path" | "kind" | "required">[],
+): ManifestEntry[] {
+  return components.map((component) => ({
+    id: component.id,
+    path: component.path,
+    kind: component.kind,
+    required: component.required === true,
+    present: componentPresentInTree(tree, component),
+  }))
+}
 
 /** Directories that must never appear anywhere in a component path, at any depth. */
 export const FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set([
