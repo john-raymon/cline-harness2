@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import type { BaselineCapture } from "../../src/baseline/capture.ts"
+import { DEFAULT_COMPONENTS, componentsOfTree } from "../../src/baseline/components.ts"
 import type { SdkSlice } from "../../src/adapter/session.ts"
 import type { OracleClients } from "../../src/oracle/client.ts"
 import { runConfigSchema, type HarnessTree, type RunConfig } from "../../src/domain/schemas.ts"
@@ -47,12 +48,18 @@ export function fakeCapture(
   tree: HarnessTree,
 ): (input: { repoDir: string; ssotRoot: string }) => Promise<BaselineCapture> {
   const baseline = harnessBaseline(tree)
+  const components = componentsOfTree(tree, DEFAULT_COMPONENTS).map((entry) => ({
+    ...entry,
+    files: Object.keys(tree).filter((key) =>
+      entry.kind === "file" ? key === entry.path : key.startsWith(`${entry.path}/`),
+    ).length,
+  }))
   return async () =>
     ({
       version: 1,
       tree,
       files: [],
-      components: [],
+      components,
       excluded: [],
       git: {
         baseSha: "a".repeat(40),
