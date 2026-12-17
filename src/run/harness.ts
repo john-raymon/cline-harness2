@@ -1,5 +1,5 @@
 import path from "node:path"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
@@ -36,6 +36,7 @@ import { compilePrompt } from "../prompt/compile.ts"
 import { createOracleClients, oracleRoles, type OracleClients } from "../oracle/client.ts"
 import type { RawContextSource } from "../oracle/context.ts"
 import { budgetOf, mayStartImprovement, stopDecision, type StopReason } from "./budget.ts"
+import { resetWorkingTreeToBase, type ResetResult } from "./reset.ts"
 import {
   isGeneratedPath,
   isWriteBackPath,
@@ -101,6 +102,8 @@ export interface RunHarnessDeps {
   readonly evidencePath?: string
   /** Prior improver notes. Defaults to reading `EXPERIENCE.md` from the config's base and library. */
   readonly loadExperience?: typeof loadPriorExperience
+  /** Resets the working tree to the config's clean base. Absent means `resetWorkingTreeToBase`. */
+  readonly resetBaseline?: typeof resetWorkingTreeToBase
 }
 
 /** What the Selector decided for one accepted improvement. */
@@ -138,6 +141,8 @@ export interface RunHarnessResult {
   readonly selections: readonly SelectionRecord[]
   /** What reached the repository, if write-back ran. */
   readonly writeBack: WriteBackResult | undefined
+  /** What the pre-run reset did, when the repository exists on disk to reset. */
+  readonly reset: ResetResult | undefined
   readonly ledgerPath: string
 }
 
@@ -230,6 +235,31 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
   //    would let the prompt and the fingerprint disagree about which harness ran.
   const repoPath = path.resolve(input.repo)
   const ssotRoot = input.ssotRoot ?? path.join(path.dirname(repoPath), "cline-config")
+
+  // 0. Every task starts from the same harness: bring the working copy back to `base/<repo>/` before
+  //    capturing, so a run never improves whatever the previous run happened to leave behind. A config
+  //    without a base for this repo records `working-tree` and changes nothing.
+  let reset: ResetResult | undefined
+  if (statSync(repoPath, { throwIfNoEntry: false })?.isDirectory() === true) {
+    reset = await (deps.resetBaseline ?? resetWorkingTreeToBase)({
+      repo: repoPath,
+      ssotRoot,
+      runDir,
+    })
+    say(
+      reset.policy === "working-tree"
+        ? `reset: no base for ${reset.repoName}; using the working tree as it is`
+        : `reset: ${reset.restored.length} restored, ${reset.deleted.length} deleted from base/${reset.repoName}`,
+    )
+    for (const skip of reset.skipped) say(`reset: skipped ${skip.path} (${skip.reason})`)
+    await mkdir(runDir, { recursive: true })
+    await writeFile(
+      path.join(runDir, "reset.json"),
+      `${JSON.stringify(reset, null, 2)}\n`,
+      "utf8",
+    )
+  }
+
   const capture = deps.capture ?? captureBaseline
   const captured = await capture({ repoDir: input.repo, ssotRoot })
   say(`captured ${Object.keys(captured.tree).length} files from ${input.repo} (${captured.baselineSha.slice(0, 12)})`)
@@ -600,6 +630,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       lessons,
       selections,
       writeBack: writtenBack,
+      reset,
       ledgerPath: path.join(runDir, "ledger.jsonl"),
     }
   } finally {

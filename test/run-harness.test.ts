@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { describe, it } from "node:test"
 
 import { readLedgerFile } from "../src/ledger/ledger.ts"
 import { runHarness } from "../src/run/harness.ts"
+import { resetWorkingTreeToBase } from "../src/run/reset.ts"
 import { FIXTURE_SDK_VERSION } from "./support/evidence-fixture.ts"
 import { astraClient, geminiAnswer, geminiClient, scripted } from "./support/oracle-fixtures.ts"
 import {
@@ -206,6 +207,78 @@ describe("runHarness failure paths", () => {
 
     assert.ok(lines.some((line) => line.includes("prior experience unavailable: library unreadable")))
     assert.notEqual(result.outcome, "failed")
+  })
+
+  it("resets the working tree to the base before capturing and records reset.json", async () => {
+    const root = await runRoot()
+    const repoDir = path.join(root, "demo")
+    const ssot = path.join(root, "cline-config")
+    await mkdir(path.join(repoDir, ".clinerules"), { recursive: true })
+    await writeFile(path.join(repoDir, ".clinerules/core.md"), "drifted\n", "utf8")
+    await mkdir(path.join(ssot, "base/demo/.clinerules"), { recursive: true })
+    await writeFile(path.join(ssot, "base/demo/.clinerules/core.md"), "base rule\n", "utf8")
+
+    const order: string[] = []
+    const result = await runHarness({
+      config: configWith({ root }),
+      repo: repoDir,
+      task: "fix the failing test",
+      runId: "run-reset",
+      deps: {
+        resetBaseline: async (input) => {
+          order.push("reset")
+          return await resetWorkingTreeToBase(input)
+        },
+        capture: async (input) => {
+          order.push("capture")
+          return await fakeCapture(TREE)(input)
+        },
+        loadSdk: fakeSdk(),
+        installedSdkVersion: FIXTURE_SDK_VERSION,
+        evidencePath: path.join(root, "spike-evidence.json"),
+        oracles: oraclesWith(["nothing to propose"]),
+      },
+    })
+
+    assert.deepEqual(order, ["reset", "capture"], "the reset happens before anything is captured")
+    assert.equal(await readFile(path.join(repoDir, ".clinerules/core.md"), "utf8"), "base rule\n")
+    assert.equal(result.reset?.policy, "base")
+    const recorded = JSON.parse(await readFile(path.join(result.runDir, "reset.json"), "utf8")) as {
+      policy: string
+      restored: string[]
+    }
+    assert.equal(recorded.policy, "base")
+    assert.deepEqual(recorded.restored, [".clinerules/core.md"])
+  })
+
+  it("records a working-tree no-op when the config has no base for the repo", async () => {
+    const root = await runRoot()
+    const repoDir = path.join(root, "nodemo")
+    await mkdir(repoDir, { recursive: true })
+    await writeFile(path.join(repoDir, "systemprompt.md"), "keep me\n", "utf8")
+
+    const result = await runHarness({
+      config: configWith({ root }),
+      repo: repoDir,
+      task: "fix the failing test",
+      runId: "run-reset-no-base",
+      deps: {
+        capture: fakeCapture(TREE),
+        loadSdk: fakeSdk(),
+        installedSdkVersion: FIXTURE_SDK_VERSION,
+        evidencePath: path.join(root, "spike-evidence.json"),
+        oracles: oraclesWith(["nothing to propose"]),
+      },
+    })
+
+    assert.equal(result.reset?.policy, "working-tree")
+    assert.equal(await readFile(path.join(repoDir, "systemprompt.md"), "utf8"), "keep me\n")
+    const recorded = JSON.parse(await readFile(path.join(result.runDir, "reset.json"), "utf8")) as {
+      policy: string
+      changed: boolean
+    }
+    assert.equal(recorded.policy, "working-tree")
+    assert.equal(recorded.changed, false)
   })
 
   it("fails and says why when the session cannot start", async () => {
