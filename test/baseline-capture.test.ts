@@ -26,7 +26,7 @@ import {
   type ComponentSpec,
 } from "../src/baseline/components.ts"
 import { BaselineError } from "../src/baseline/errors.ts"
-import { ssotRulesHashOf } from "../src/baseline/fingerprint.ts"
+import { baselineFingerprintSchema, ssotRulesHashOf } from "../src/baseline/fingerprint.ts"
 import { sha256Hex } from "../src/domain/canonical.ts"
 import { materialiseTree, readTree } from "../src/harness/tree-store.ts"
 
@@ -213,6 +213,22 @@ describe("capturing a repository it does not own", () => {
       ],
     )
     assert.deepEqual(result.excluded, [])
+  })
+
+  it("captures an empty workspace as a zero-file tree with a valid fingerprint", async () => {
+    const repo = await initRepo()
+    const ssot = await initSsot()
+
+    const result = await captureBaseline({ repoDir: repo, ssotRoot: ssot })
+
+    assert.deepEqual(result.tree, {})
+    assert.ok(result.components.every((component) => component.present === false))
+    assert.match(result.fingerprint.treeSha, /^[0-9a-f]{64}$/)
+    assert.doesNotThrow(() => baselineFingerprintSchema.parse(result.fingerprint))
+
+    const again = await captureBaseline({ repoDir: repo, ssotRoot: ssot })
+    assert.equal(again.fingerprint.treeSha, result.fingerprint.treeSha)
+    assert.equal(again.baselineSha, result.baselineSha)
   })
 
   it("captures LongTermMEMORY.md by default and never EXPERIENCE.md", async () => {

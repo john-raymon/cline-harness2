@@ -189,6 +189,34 @@ describe("harness tree and patch contracts", () => {
     assert.deepEqual(materialisabilityIssues({ "ok/x.md": "x", "ok/y.md": "y" }), [])
   })
 
+  it("accepts an empty tree and refuses NFC-equivalent duplicates", () => {
+    assert.deepEqual(materialisabilityIssues({}), [])
+    assert.doesNotThrow(() => assertMaterialisableTree({}))
+    assert.deepEqual(harnessTreeSchema.parse({}), {})
+
+    const unicode = materialisabilityIssues({ "café.md": "x", "cafe\u0301.md": "y" })
+    assert.equal(unicode.length, 1)
+    assert.match(unicode[0] ?? "", /collide on a case-insensitive file system/)
+
+    // The schema refuses the same shapes, so a fold collision never reaches a disk call.
+    assert.equal(harnessTreeSchema.safeParse({ "cafe\u0301.md": "y" }).success, false, "non-NFC key")
+    assert.equal(
+      harnessTreeSchema.safeParse({ "AGENTS.md": "x", "agents.md": "y" }).success,
+      false,
+      "case-insensitive file keys",
+    )
+    assert.equal(
+      harnessTreeSchema.safeParse({ "Rules/a.md": "x", "rules/b.md": "y" }).success,
+      false,
+      "case-insensitive directories",
+    )
+    assert.equal(
+      harnessTreeSchema.safeParse({ "rules": "x", "Rules/a.md": "y" }).success,
+      false,
+      "a file and a folded directory",
+    )
+  })
+
   it("enforces the shared tree limits", () => {
     const tooBig = { "big.md": "x".repeat(TREE_LIMITS.maxFileBytes + 1) }
     assert.match(materialisabilityIssues(tooBig)[0] ?? "", /byte file limit/)
