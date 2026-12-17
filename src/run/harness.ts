@@ -28,6 +28,7 @@ import { selectCandidate, type Candidate } from "../improve/selector.ts"
 import { loadPriorExperience, renderRunExperience } from "../improve/experience.ts"
 import { addLesson, EMPTY_LIBRARY, type LessonLibrary } from "../improve/library.ts"
 import { proposeImprovement } from "../improve/improver.ts"
+import { promoteToLibrary } from "../improve/promote.ts"
 import { reflect } from "../improve/reflector.ts"
 import { RunLedger } from "../ledger/ledger.ts"
 import type { ExecutionOutcome, RunOutcome } from "../ledger/events.ts"
@@ -75,11 +76,11 @@ export interface RunHarnessInput {
   /** Progress lines for the CLI. Absent means silent. */
   readonly report?: (line: string) => void
   /**
-   * Write the winning harness back into `repo` at the end of the run.
+   * Write the validated harness back into `repo` at the end of the run (and allow library promotion).
    *
-   * Default true: a run whose result stays in a temp directory is a research artifact, and this harness is
-   * used from an editor. `--dry-run` and `--no-write-back` turn it off, and only files whose bytes actually
-   * moved are written.
+   * Only an explicit `true` enables it: the loop itself defaults to off so a bare call stays a research
+   * artifact, and the CLI and MCP callers default their flags to `true`. `--dry-run` and
+   * `--no-write-back` turn it off, and only files whose bytes actually moved are written.
    */
   readonly writeBack?: boolean
 }
@@ -104,6 +105,8 @@ export interface RunHarnessDeps {
   readonly loadExperience?: typeof loadPriorExperience
   /** Resets the working tree to the config's clean base. Absent means `resetWorkingTreeToBase`. */
   readonly resetBaseline?: typeof resetWorkingTreeToBase
+  /** Promotes a validated run into the library. Absent means `promoteToLibrary`. */
+  readonly promoteLibrary?: typeof promoteToLibrary
 }
 
 /** What the Selector decided for one accepted improvement. */
@@ -126,6 +129,16 @@ export interface ContrastRecord {
   readonly improvementId: string
   /** The candidate the Selector chose; its harness is the validated one. */
   readonly chosen: string
+}
+
+/** What the run's promotion into the operator's library did, as written to `<runDir>/promotion.json`. */
+export interface PromotionRecord {
+  readonly promoted: boolean
+  /** Why promotion was skipped or failed. */
+  readonly reason?: string
+  readonly entryId?: string
+  readonly entryDir?: string
+  readonly indexPath?: string
 }
 
 /** An accepted improvement awaiting the measurement of the harness it produced. */
@@ -157,6 +170,8 @@ export interface RunHarnessResult {
   readonly writeBack: WriteBackResult | undefined
   /** What the pre-run reset did, when the repository exists on disk to reset. */
   readonly reset: ResetResult | undefined
+  /** What promotion to the operator's library did (or why it was skipped). */
+  readonly promotion: PromotionRecord
   readonly ledgerPath: string
 }
 
@@ -598,16 +613,13 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
     await materialiseTree({ dir: path.join(runDir, "tree"), tree })
 
     // The run's own experience is improver metadata: it sits beside the tree, never inside it.
+    const experienceBody = renderRunExperience({
+      runId,
+      lessons: library.entries.map((entry) => entry.lesson),
+      reflections: experienceNotes,
+    })
     await mkdir(runDir, { recursive: true })
-    await writeFile(
-      path.join(runDir, "EXPERIENCE.md"),
-      renderRunExperience({
-        runId,
-        lessons: library.entries.map((entry) => entry.lesson),
-        reflections: experienceNotes,
-      }),
-      "utf8",
-    )
+    await writeFile(path.join(runDir, "EXPERIENCE.md"), experienceBody, "utf8")
 
     // The repository gets the harness the run ended with — but only after the run directory holds it, so an
     // editing mistake cannot destroy the record of what produced it.
@@ -633,6 +645,52 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       for (const skip of writtenBack.skipped) say(`write-back: skipped ${skip.path} (${skip.reason})`)
     }
 
+    // Promotion to the operator's library is gated on the contrast: the run completed, a Selector kept at
+    // least one improvement, and write-back is on. Anything else is a recorded skip — publishing a harness
+    // nobody validated would put an unproven change into the next run's starting point.
+    let promotion: PromotionRecord
+    if (outcome !== "completed") {
+      promotion = { promoted: false, reason: `outcome was ${outcome}` }
+    } else if (input.writeBack !== true) {
+      promotion = { promoted: false, reason: "write-back is disabled" }
+    } else if (contrasts.length === 0) {
+      promotion = { promoted: false, reason: "no-validated-improvement" }
+    } else {
+      const promoted = await (deps.promoteLibrary ?? promoteToLibrary)({
+        ssotRoot,
+        repoName: path.basename(repoPath),
+        runId,
+        tree: validatedTree,
+        experienceBody,
+        meta: {
+          outcome,
+          detail,
+          acceptedImprovements: improvements,
+          keptValidations: contrasts.length,
+        },
+        now,
+      })
+      promotion = promoted.promoted
+        ? {
+            promoted: true,
+            ...(promoted.reason === undefined ? {} : { reason: promoted.reason }),
+            entryId: promoted.entryId,
+            entryDir: promoted.entryDir,
+            indexPath: promoted.indexPath,
+          }
+        : { promoted: false, ...(promoted.reason === undefined ? {} : { reason: promoted.reason }) }
+    }
+    say(
+      promotion.promoted
+        ? `promotion: promoted ${promotion.entryId ?? ""}`
+        : `promotion: skipped (${promotion.reason ?? "unknown"})`,
+    )
+    await writeFile(
+      path.join(runDir, "promotion.json"),
+      `${JSON.stringify(promotion, null, 2)}\n`,
+      "utf8",
+    )
+
     const finished = await ledger.finishRun(outcome)
     if (finished.kind !== "run.finished") {
       throw new Error(`the ledger closed the run as ${finished.kind}, not run.finished`)
@@ -656,6 +714,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       contrasts,
       writeBack: writtenBack,
       reset,
+      promotion,
       ledgerPath: path.join(runDir, "ledger.jsonl"),
     }
   } finally {

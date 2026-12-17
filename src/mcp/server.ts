@@ -41,7 +41,9 @@ export const RUN_TOOL = {
   name: RUN_TOOL_NAME,
   description:
     "Run the harness2 self-improvement loop on a repository and return the improved harness files. " +
-    "Every threshold, provider and model setting is defaulted; `task` and `repo` are required.",
+    "Every threshold, provider and model setting is defaulted; `task` and `repo` are required. " +
+    "Run artifacts always stay inside the run directory; `writeBack` gates persistence outside it " +
+    "(the repository itself, and library promotion when a validated improvement exists).",
   inputSchema: {
     type: "object",
     properties: {
@@ -59,7 +61,9 @@ export const RUN_TOOL = {
       },
       writeBack: {
         type: "boolean",
-        description: "write the winning harness back into the repository (default true)",
+        description:
+          "write the validated harness back into the repository and allow promotion to the library " +
+          "(default true)",
       },
     },
     required: ["task", "repo"],
@@ -229,6 +233,7 @@ async function runTool(params: Record<string, unknown>, deps: McpDeps): Promise<
           path: file.path,
           kind: file.kind,
         })),
+        promotion: result.promotion,
         ledgerPath: result.ledgerPath,
       },
     }

@@ -208,6 +208,21 @@ describe("harness2_run", () => {
     )
   })
 
+  it("reports the promotion decision in the tool payload", async () => {
+    const { root, repo } = await fixture()
+    const deps = depsFor(root, [
+      proposalBlock(".clinerules/core.md", "prefer small, cited edits\napply the requested edit\n"),
+      "CHOICE: exec-2",
+      "I have no further proposal.",
+    ])
+
+    const result = await callTool(10, { task: "add a rule about citations", repo }, deps)
+
+    const promotion = result.structuredContent.promotion as { promoted: boolean; reason?: string }
+    assert.equal(promotion.promoted, false)
+    assert.match(promotion.reason ?? "", /outcome was halted/)
+  })
+
   it("leaves the repository untouched when writeBack is false", async () => {
     const { root, repo } = await fixture()
     const result = await callTool(7, { task: "do the thing", repo, writeBack: false }, depsFor(root, ["no proposal here"]))
