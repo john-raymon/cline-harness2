@@ -57,6 +57,16 @@ describe("slice assembly", () => {
     assert.ok(prompt.systemPrompt.includes("<<<end .clinerules/a.md>>>\n<<<.clinerules/b.md>>>"))
   })
 
+  it("compiles an empty tree to the core slice alone", () => {
+    const prompt = compile({})
+    assert.deepEqual(
+      prompt.slices.map((slice) => slice.id),
+      ["core"],
+    )
+    assert.equal(prompt.alwaysOnChars, prompt.systemPrompt.length)
+    assert.equal(prompt.systemPrompt.length > 0, true)
+  })
+
   it("omits a slice with no files instead of emitting it empty", () => {
     const without = compile({ "systemprompt.md": "Be brief.\n" })
     assert.deepEqual(

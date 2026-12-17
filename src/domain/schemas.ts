@@ -135,8 +135,25 @@ export const relPathSchema = z.string().superRefine((value, ctx) => {
 
 export type RelPath = z.infer<typeof relPathSchema>
 
-/** The editable harness: relative path -> file body. */
-export const harnessTreeSchema = z.record(relPathSchema, fileBodySchema)
+/**
+ * The editable harness: relative path -> file body.
+ *
+ * Fold collisions are refused at the schema boundary too, not only by `assertMaterialisableTree`: a tree
+ * whose keys differ only by case or Unicode normalisation cannot exist on macOS or Windows, and letting
+ * it through `parse` would defer the failure to whichever disk call happens to be reached first.
+ */
+export const harnessTreeSchema = z
+  .record(relPathSchema, fileBodySchema)
+  .superRefine((tree, ctx) => {
+    const paths = Object.keys(tree)
+    const directories = new Set<string>()
+    for (const path of paths) {
+      for (const directory of impliedDirectories(path)) directories.add(directory)
+    }
+    for (const issue of foldCollisionIssues([...paths, ...directories])) {
+      ctx.addIssue({ code: "custom", message: issue })
+    }
+  })
 export type HarnessTree = z.infer<typeof harnessTreeSchema>
 
 /**
@@ -219,7 +236,29 @@ export class HarnessTreeError extends Error {
 
 /** Case-fold key used to detect names that collide on APFS/NTFS/ext4-casefold. */
 function foldKey(path: string): string {
-  return path.normalize("NFC").toLowerCase()
+  // Normalise again *after* lowercasing: some uppercase sequences only have a precomposed lowercase form.
+  return path.normalize("NFC").toLowerCase().normalize("NFC")
+}
+
+/** Entries (files and implied directories) that collapse onto one name on a case-insensitive disk. */
+function foldCollisionIssues(entries: readonly string[]): string[] {
+  const issues: string[] = []
+  const folded = new Map<string, Set<string>>()
+  for (const entry of entries) {
+    const key = foldKey(entry)
+    const group = folded.get(key)
+    if (group === undefined) folded.set(key, new Set([entry]))
+    else group.add(entry)
+  }
+  for (const [key, group] of folded) {
+    if (group.size > 1) {
+      issues.push(
+        `${[...group].sort().join(" and ")} collide on a case-insensitive file system ` +
+          `(both fold to ${JSON.stringify(key)})`,
+      )
+    }
+  }
+  return issues
 }
 
 function impliedDirectories(path: string): string[] {
@@ -274,21 +313,7 @@ export function materialisabilityIssues(tree: HarnessTree): string[] {
   // Directories are folded too: `A/x` and `a/y` are different records but one directory on APFS.
   // Collected into sets first, because one path can legitimately appear as both a file key and an
   // implied directory, and that self-overlap is reported by the prefix check above, not as a collision.
-  const folded = new Map<string, Set<string>>()
-  for (const entry of [...paths, ...directories]) {
-    const key = foldKey(entry)
-    const group = folded.get(key)
-    if (group === undefined) folded.set(key, new Set([entry]))
-    else group.add(entry)
-  }
-  for (const [key, group] of folded) {
-    if (group.size > 1) {
-      issues.push(
-        `${[...group].sort().join(" and ")} collide on a case-insensitive file system ` +
-          `(both fold to ${JSON.stringify(key)})`,
-      )
-    }
-  }
+  issues.push(...foldCollisionIssues([...paths, ...directories]))
   return issues
 }
 

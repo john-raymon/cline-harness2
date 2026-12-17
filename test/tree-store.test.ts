@@ -1,6 +1,16 @@
 import assert from "node:assert/strict"
 import fsPromises from "node:fs/promises"
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
 import { afterEach, describe, it } from "node:test"
 import os from "node:os"
@@ -61,6 +71,15 @@ describe("materialise and read back (V1)", () => {
     assert.equal(canonicalSha256(back), canonicalSha256(tree), "hashes must agree after a round trip")
   })
 
+  it("materialises an empty tree into an empty directory", async () => {
+    const parent = await scratch()
+    const dir = path.join(parent, "empty-tree")
+    const { files } = await materialiseTree({ dir, tree: {} })
+    assert.deepEqual(files, [])
+    assert.deepEqual(await readdir(dir), [])
+    assert.deepEqual(await readTree({ dir }), {})
+  })
+
   it("returns an empty tree for an empty root", async () => {
     const parent = await scratch()
     const dir = path.join(parent, "empty")
@@ -78,15 +97,16 @@ describe("preflight writes nothing (V2, V3, V4)", () => {
       await codeOf(materialiseTree({ dir, tree: { a: "x", "a/b": "y" } })),
       "NOT_MATERIALISABLE",
     )
+    // Fold collisions are refused by the tree schema before materialisability is even consulted.
     assert.equal(
       await codeOf(
         materialiseTree({ dir, tree: { "SystemPrompt.md": "x", "systemprompt.md": "y" } }),
       ),
-      "NOT_MATERIALISABLE",
+      "INVALID_PATH",
     )
     assert.equal(
       await codeOf(materialiseTree({ dir, tree: { "A/x.md": "x", "a/y.md": "y" } })),
-      "NOT_MATERIALISABLE",
+      "INVALID_PATH",
     )
     await assert.rejects(stat(dir), "zero mutations: the directory must never have been created")
   })
