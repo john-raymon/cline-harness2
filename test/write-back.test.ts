@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -96,13 +96,13 @@ describe("writeBackHarness", () => {
     assert.equal(isWriteBackPath(".clinerules/core.md"), true)
   })
 
-  it("writes through a symlink into the config repository", async () => {
+  it("writes through a symlink into the config repository's rules subtree", async () => {
     const dir = await repo()
     const ssot = await repo()
-    await mkdir(path.join(ssot, "rules"), { recursive: true })
-    await writeFile(path.join(ssot, "rules/core.md"), "config rule\n", "utf8")
+    await mkdir(path.join(ssot, ".clinerules"), { recursive: true })
+    await writeFile(path.join(ssot, ".clinerules/core.md"), "config rule\n", "utf8")
     await mkdir(path.join(dir, ".clinerules"), { recursive: true })
-    await symlink(path.join(ssot, "rules/core.md"), path.join(dir, ".clinerules/core.md"))
+    await symlink(path.join(ssot, ".clinerules/core.md"), path.join(dir, ".clinerules/core.md"))
 
     const result = await writeBackHarness({
       repo: dir,
@@ -114,7 +114,7 @@ describe("writeBackHarness", () => {
     assert.equal(result.written.length, 1)
     assert.equal(result.written[0]?.throughSymlink, true)
     assert.equal(
-      await readFile(path.join(ssot, "rules/core.md"), "utf8"),
+      await readFile(path.join(ssot, ".clinerules/core.md"), "utf8"),
       "improved config rule\n",
       "the linked config file is the one that changed, which is the point of the arrangement",
     )
@@ -138,7 +138,7 @@ describe("writeBackHarness", () => {
     assert.equal(await readFile(path.join(outside, "secret.md"), "utf8"), "untouched\n")
   })
 
-  it("never empties a file and never invents one the capture did not have", async () => {
+  it("never empties a file and creates a new write-back file only with content", async () => {
     const dir = await repo()
     await mkdir(path.join(dir, ".clinerules"), { recursive: true })
     await writeFile(path.join(dir, ".clinerules/core.md"), "a rule\n", "utf8")
@@ -146,16 +146,226 @@ describe("writeBackHarness", () => {
     const result = await writeBackHarness({
       repo: dir,
       captured: { ".clinerules/core.md": "a rule\n" },
-      final: { ".clinerules/core.md": "", ".clinerules/extra.md": "brand new\n" },
+      final: {
+        ".clinerules/core.md": "",
+        ".clinerules/extra.md": "brand new\n",
+        ".clinerules/empty.md": "",
+      },
+    })
+
+    assert.deepEqual(
+      result.written.map((file) => [file.path, file.kind]),
+      [[".clinerules/extra.md", "created"]],
+    )
+    assert.equal(await readFile(path.join(dir, ".clinerules/core.md"), "utf8"), "a rule\n")
+    assert.equal(await readFile(path.join(dir, ".clinerules/extra.md"), "utf8"), "brand new\n")
+    await assert.rejects(readFile(path.join(dir, ".clinerules/empty.md"), "utf8"), /ENOENT/)
+    const reasons = result.skipped.map((skip) => skip.reason).join("\n")
+    assert.match(reasons, /never empties a file/)
+    assert.match(reasons, /never creates an empty file/)
+  })
+
+  it("deletes a captured file the final tree dropped and prunes its empty directory", async () => {
+    const dir = await repo()
+    await mkdir(path.join(dir, ".clinerules/topic"), { recursive: true })
+    await writeFile(path.join(dir, ".clinerules/topic/old.md"), "old\n", "utf8")
+    await writeFile(path.join(dir, ".clinerules/core.md"), "keep me\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { ".clinerules/topic/old.md": "old\n", ".clinerules/core.md": "keep me\n" },
+      final: { ".clinerules/core.md": "keep me\n" },
+    })
+
+    assert.deepEqual(
+      result.deleted.map((file) => file.path),
+      [".clinerules/topic/old.md"],
+    )
+    assert.equal(result.changed, true)
+    await assert.rejects(readFile(path.join(dir, ".clinerules/topic/old.md"), "utf8"), /ENOENT/)
+    await assert.rejects(stat(path.join(dir, ".clinerules/topic")), /ENOENT/, "the empty directory is pruned")
+    assert.equal(await readFile(path.join(dir, ".clinerules/core.md"), "utf8"), "keep me\n")
+  })
+
+  it("prunes empty write-back directories but never the repository", async () => {
+    const dir = await repo()
+    await mkdir(path.join(dir, ".clinerules/deep/a"), { recursive: true })
+    await writeFile(path.join(dir, ".clinerules/deep/a/b.md"), "x\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { ".clinerules/deep/a/b.md": "x\n" },
+      final: {},
+    })
+
+    assert.deepEqual(
+      result.deleted.map((file) => file.path),
+      [".clinerules/deep/a/b.md"],
+    )
+    await assert.rejects(stat(path.join(dir, ".clinerules")), /ENOENT/)
+    assert.equal((await stat(dir)).isDirectory(), true, "the repository root stays")
+  })
+
+  it("refuses to delete generated or non-write-back paths", async () => {
+    const dir = await repo()
+    await mkdir(path.join(dir, ".clinerules"), { recursive: true })
+    await mkdir(path.join(dir, "tools"), { recursive: true })
+    await writeFile(path.join(dir, ".clinerules/project-rules.md"), "generated\n", "utf8")
+    await writeFile(path.join(dir, "tools/read.md"), "tool\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { ".clinerules/project-rules.md": "generated\n", "tools/read.md": "tool\n" },
+      final: {},
+    })
+
+    assert.equal(result.deleted.length, 0)
+    assert.equal(result.changed, false)
+    const reasons = result.skipped.map((skip) => skip.reason).join("\n")
+    assert.match(reasons, /sync-rules\.mjs/)
+    assert.match(reasons, /not a harness text file/)
+    assert.equal(await readFile(path.join(dir, ".clinerules/project-rules.md"), "utf8"), "generated\n")
+    assert.equal(await readFile(path.join(dir, "tools/read.md"), "utf8"), "tool\n")
+  })
+
+  it("unlinks a symlinked leaf without touching what it points at", async () => {
+    const dir = await repo()
+    const ssot = await repo()
+    await mkdir(path.join(ssot, ".clinerules"), { recursive: true })
+    await writeFile(path.join(ssot, ".clinerules/core.md"), "config rule\n", "utf8")
+    await mkdir(path.join(dir, ".clinerules"), { recursive: true })
+    await symlink(path.join(ssot, ".clinerules/core.md"), path.join(dir, ".clinerules/core.md"))
+
+    const result = await writeBackHarness({
+      repo: dir,
+      ssotRoot: ssot,
+      captured: { ".clinerules/core.md": "config rule\n" },
+      final: {},
+    })
+
+    assert.deepEqual(
+      result.deleted.map((file) => [file.path, file.throughSymlink]),
+      [[".clinerules/core.md", true]],
+    )
+    await assert.rejects(readFile(path.join(dir, ".clinerules/core.md"), "utf8"), /ENOENT/)
+    assert.equal(
+      await readFile(path.join(ssot, ".clinerules/core.md"), "utf8"),
+      "config rule\n",
+      "the link is gone, not its target",
+    )
+  })
+
+  it("refuses any write into the config's base/ or library/", async () => {
+    const dir = await repo()
+    const ssot = await repo()
+    await mkdir(path.join(ssot, "base/demo/.clinerules"), { recursive: true })
+    await mkdir(path.join(ssot, "library/demo/seed-001/tree/.clinerules"), { recursive: true })
+    await writeFile(path.join(ssot, "base/demo/.clinerules/core.md"), "base\n", "utf8")
+    await writeFile(
+      path.join(ssot, "library/demo/seed-001/tree/.clinerules/core.md"),
+      "lib\n",
+      "utf8",
+    )
+    await mkdir(path.join(dir, ".clinerules"), { recursive: true })
+    await symlink(path.join(ssot, "base/demo/.clinerules/core.md"), path.join(dir, ".clinerules/core.md"))
+    await symlink(
+      path.join(ssot, "library/demo/seed-001/tree/.clinerules/core.md"),
+      path.join(dir, ".clinerules/lib.md"),
+    )
+
+    const result = await writeBackHarness({
+      repo: dir,
+      ssotRoot: ssot,
+      captured: { ".clinerules/core.md": "base\n", ".clinerules/lib.md": "lib\n" },
+      final: { ".clinerules/core.md": "edited\n", ".clinerules/lib.md": "edited\n" },
     })
 
     assert.equal(result.written.length, 0)
-    assert.equal(await readFile(path.join(dir, ".clinerules/core.md"), "utf8"), "a rule\n")
-    assert.match(
-      result.skipped.map((skip) => skip.reason).join("\n"),
-      /never empties a file/,
+    const reasons = result.skipped.map((skip) => skip.reason).join("\n")
+    assert.match(reasons, /base\/ is not writable by a run/)
+    assert.match(reasons, /library\/ is not writable by a run/)
+    assert.equal(await readFile(path.join(ssot, "base/demo/.clinerules/core.md"), "utf8"), "base\n")
+    assert.equal(
+      await readFile(path.join(ssot, "library/demo/seed-001/tree/.clinerules/core.md"), "utf8"),
+      "lib\n",
     )
-    assert.match(result.skipped.map((skip) => skip.reason).join("\n"), /never contained this file/)
+  })
+
+  it("refuses a symlink into the config outside its .clinerules subtree", async () => {
+    const dir = await repo()
+    const ssot = await repo()
+    await writeFile(path.join(ssot, "notes.md"), "config notes\n", "utf8")
+    await mkdir(path.join(dir, ".clinerules"), { recursive: true })
+    await symlink(path.join(ssot, "notes.md"), path.join(dir, ".clinerules/core.md"))
+
+    const result = await writeBackHarness({
+      repo: dir,
+      ssotRoot: ssot,
+      captured: { ".clinerules/core.md": "config notes\n" },
+      final: { ".clinerules/core.md": "edited\n" },
+    })
+
+    assert.equal(result.written.length, 0)
+    assert.match(result.skipped[0]?.reason ?? "", /outside its \.clinerules subtree/)
+    assert.equal(await readFile(path.join(ssot, "notes.md"), "utf8"), "config notes\n")
+  })
+
+  it("refuses a deletion through a directory symlink into the config's base/", async () => {
+    const dir = await repo()
+    const ssot = await repo()
+    await mkdir(path.join(ssot, "base/demo/.clinerules"), { recursive: true })
+    await writeFile(path.join(ssot, "base/demo/.clinerules/core.md"), "base\n", "utf8")
+    await symlink(path.join(ssot, "base/demo/.clinerules"), path.join(dir, ".clinerules"))
+
+    const result = await writeBackHarness({
+      repo: dir,
+      ssotRoot: ssot,
+      captured: { ".clinerules/core.md": "base\n" },
+      final: {},
+    })
+
+    assert.equal(result.deleted.length, 0)
+    assert.match(result.skipped[0]?.reason ?? "", /base\/ is not writable by a run/)
+    assert.equal(await readFile(path.join(ssot, "base/demo/.clinerules/core.md"), "utf8"), "base\n")
+  })
+
+  it("replaces a directory with a file when its last nested file is deleted", async () => {
+    const dir = await repo()
+    await mkdir(path.join(dir, ".clinerules/topic"), { recursive: true })
+    await writeFile(path.join(dir, ".clinerules/topic/old.md"), "old\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { ".clinerules/topic/old.md": "old\n" },
+      final: { ".clinerules/topic": "now a file\n" },
+    })
+
+    assert.deepEqual(
+      result.deleted.map((file) => file.path),
+      [".clinerules/topic/old.md"],
+    )
+    assert.deepEqual(
+      result.written.map((file) => [file.path, file.kind]),
+      [[".clinerules/topic", "created"]],
+    )
+    assert.equal(await readFile(path.join(dir, ".clinerules/topic"), "utf8"), "now a file\n")
+  })
+
+  it("reports a plain deletion as not through a symlink", async () => {
+    const dir = await repo()
+    await mkdir(path.join(dir, ".clinerules"), { recursive: true })
+    await writeFile(path.join(dir, ".clinerules/old.md"), "x\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { ".clinerules/old.md": "x\n" },
+      final: {},
+    })
+
+    assert.deepEqual(
+      result.deleted.map((file) => file.throughSymlink),
+      [false],
+    )
   })
 
   it("reports no change when the harness already matches", async () => {
