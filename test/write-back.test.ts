@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 
+import { DEFAULT_COMPONENTS } from "../src/baseline/components.ts"
+import { LESSON_LIBRARY_PATH } from "../src/improve/library.ts"
 import { isWriteBackPath, writeBackHarness } from "../src/run/write-back.ts"
 
 /**
@@ -199,11 +201,44 @@ describe("writeBackHarness", () => {
 
   it("knows which paths are harness text", () => {
     assert.equal(isWriteBackPath(".clinerules/rules.md"), true)
-    assert.equal(isWriteBackPath("EXPERIENCE.md"), true)
+    assert.equal(isWriteBackPath("EXPERIENCE.md"), false)
     assert.equal(isWriteBackPath("LongTermMEMORY.md"), true)
     assert.equal(isWriteBackPath("systemprompt.md"), true)
     assert.equal(isWriteBackPath("tools/run_commands.md"), false)
     assert.equal(isWriteBackPath(".cline/skills/x/SKILL.md"), false)
     assert.equal(isWriteBackPath("src/index.ts"), false)
+  })
+
+  it("never touches EXPERIENCE.md, which is improver metadata", async () => {
+    const dir = await repo()
+    await writeFile(path.join(dir, "EXPERIENCE.md"), "improver log\n", "utf8")
+    await writeFile(path.join(dir, "LongTermMEMORY.md"), "old memory\n", "utf8")
+
+    const result = await writeBackHarness({
+      repo: dir,
+      captured: { "LongTermMEMORY.md": "old memory\n" },
+      final: { "LongTermMEMORY.md": "new memory\n", "EXPERIENCE.md": "rewritten\n" },
+    })
+
+    assert.deepEqual(
+      result.written.map((file) => file.path),
+      ["LongTermMEMORY.md"],
+    )
+    assert.ok(
+      result.skipped.some(
+        (skip) => skip.path === "EXPERIENCE.md" && skip.reason === "not a harness text file",
+      ),
+    )
+    assert.equal(await readFile(path.join(dir, "EXPERIENCE.md"), "utf8"), "improver log\n")
+  })
+
+  it("keeps the modules agreeing on the memory file", () => {
+    assert.equal(LESSON_LIBRARY_PATH, "LongTermMEMORY.md")
+    assert.equal(isWriteBackPath(LESSON_LIBRARY_PATH), true)
+    assert.ok(DEFAULT_COMPONENTS.some((component) => component.path === LESSON_LIBRARY_PATH))
+    assert.equal(
+      DEFAULT_COMPONENTS.some((component) => component.path === "EXPERIENCE.md"),
+      false,
+    )
   })
 })

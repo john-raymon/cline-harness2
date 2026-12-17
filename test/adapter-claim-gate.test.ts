@@ -88,7 +88,7 @@ describe("required claims derived from the tree", () => {
   it("always requires the hook and plugin claims, because every session installs both", () => {
     assert.deepEqual(
       requiredClaimsFor({
-        "EXPERIENCE.md": "# lessons\n",
+        "LongTermMEMORY.md": "# lessons\n",
         ".clinerules/project-rules.md": "rules\n",
       }),
       [HOOKS_CLAIM_ID, PLUGIN_CLAIM_ID],

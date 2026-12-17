@@ -42,10 +42,13 @@ export interface ComponentSpec {
  * `systemprompt.md` and `tools/` are here because Chunks 7–8 gave them a consumer. A component that
  * capture never visits is a file the compiled prompt cannot see, so leaving them out would make the
  * tree and the prompt disagree about what the harness is.
+ *
+ * `LongTermMEMORY.md` is the executor's memory file (the `memory` slice reads it), so it is captured
+ * like any other component. `EXPERIENCE.md` is improver-only metadata and is deliberately absent.
  */
 export const DEFAULT_COMPONENTS: readonly ComponentSpec[] = [
   { id: "clinerules", path: ".clinerules", kind: "directory" },
-  { id: "experience", path: "EXPERIENCE.md", kind: "file" },
+  { id: "memory", path: "LongTermMEMORY.md", kind: "file" },
   { id: "skills", path: ".cline/skills", kind: "directory" },
   { id: "instructions", path: "systemprompt.md", kind: "file" },
   { id: "tools", path: "tools", kind: "directory" },
