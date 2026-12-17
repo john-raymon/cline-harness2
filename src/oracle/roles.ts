@@ -38,6 +38,8 @@ export const ORACLE_ROLE_SPECS: Readonly<Record<OracleRole, OracleRoleSpec>> = {
       "Propose the smallest set of edits that would plausibly improve the next execution.",
       "Propose edits, never a replacement harness: a proposal a reviewer cannot apply selectively is",
       "rejected. Do not invent files or results that were not supplied.",
+      "Files whose path starts with experience/ are prior improvement notes, not part of the harness:",
+      "read them, and never propose them as harness files.",
     ].join(" "),
     replyContract: [
       "PATCH <path>: the exact change, as before/after lines",
@@ -85,6 +87,8 @@ export const ORACLE_ROLE_SPECS: Readonly<Record<OracleRole, OracleRoleSpec>> = {
       "You are given the failure rows of an execution.",
       "Extract at most one transferable lesson: what kind of situation this was, what to do about it",
       "in a harness, and which rows support it. A lesson that only restates this task is not a lesson.",
+      "Files whose path starts with experience/ are notes from earlier runs: use them to avoid repeating",
+      "a lesson already recorded there, and never treat them as this execution's failure rows.",
     ].join(" "),
     replyContract: [
       "CUE: the shape of situation, without this task's facts",

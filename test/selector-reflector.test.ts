@@ -121,6 +121,19 @@ describe("reflect", () => {
     assert.ok((script.requests[0]?.stdin ?? "").includes("did not cite the rule"))
   })
 
+  it("passes prior experience alongside the failure rows", async () => {
+    const script = scripted([geminiAnswer(LESSON_TEXT)])
+    await reflect({
+      reflector: oracleRoles(geminiClient(script)).reflector,
+      failures: [{ path: "evidence/attempt-3.md", body: "the run did not cite the rule\n" }],
+      experience: [{ path: "experience/base/EXPERIENCE.md", body: "prior note body\n" }],
+    })
+
+    const prompt = script.requests[0]?.stdin ?? ""
+    assert.ok(prompt.includes("prior note body"))
+    assert.ok(prompt.includes("did not cite the rule"))
+  })
+
   it("refuses a reply with no lesson lines, and one that is merely incomplete", async () => {
     const prose = scripted([geminiAnswer("The harness needs to be clearer.")])
     const first = await reflect({

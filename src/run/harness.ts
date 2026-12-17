@@ -1,5 +1,6 @@
 import path from "node:path"
 import { existsSync, readFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 
@@ -23,13 +24,8 @@ import {
   type ProbeEnvironment,
 } from "../fingerprint/probe.ts"
 import { selectCandidate, type Candidate } from "../improve/selector.ts"
-import {
-  addLesson,
-  applyLessonLibrary,
-  EMPTY_LIBRARY,
-  LESSON_LIBRARY_PATH,
-  type LessonLibrary,
-} from "../improve/library.ts"
+import { loadPriorExperience, renderRunExperience } from "../improve/experience.ts"
+import { addLesson, EMPTY_LIBRARY, type LessonLibrary } from "../improve/library.ts"
 import { proposeImprovement } from "../improve/improver.ts"
 import { reflect } from "../improve/reflector.ts"
 import { RunLedger } from "../ledger/ledger.ts"
@@ -37,6 +33,7 @@ import type { ExecutionOutcome, RunOutcome } from "../ledger/events.ts"
 import { buildToolInventory } from "../policy/inventory.ts"
 import { compilePrompt } from "../prompt/compile.ts"
 import { createOracleClients, oracleRoles, type OracleClients } from "../oracle/client.ts"
+import type { RawContextSource } from "../oracle/context.ts"
 import { budgetOf, mayStartImprovement, stopDecision, type StopReason } from "./budget.ts"
 import { writeBackHarness, type WriteBackResult } from "./write-back.ts"
 
@@ -96,6 +93,8 @@ export interface RunHarnessDeps {
   readonly grade?: (record: SessionBootstrapRecord) => ExecutionOutcome
   /** Where the SDK claim evidence lives. Defaults to `<repo>/.tmp/spike-evidence.json`. */
   readonly evidencePath?: string
+  /** Prior improver notes. Defaults to reading `EXPERIENCE.md` from the config's base and library. */
+  readonly loadExperience?: typeof loadPriorExperience
 }
 
 /** What the Selector decided for one accepted improvement. */
@@ -223,17 +222,45 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
 
   // 1. Freeze what is being improved. Everything downstream describes *this* capture; a tree read twice
   //    would let the prompt and the fingerprint disagree about which harness ran.
+  const repoPath = path.resolve(input.repo)
+  const ssotRoot = input.ssotRoot ?? path.join(path.dirname(repoPath), "cline-config")
   const capture = deps.capture ?? captureBaseline
-  const captured = await capture({
-    repoDir: input.repo,
-    ssotRoot: input.ssotRoot ?? path.join(path.dirname(input.repo), "cline-config"),
-  })
+  const captured = await capture({ repoDir: input.repo, ssotRoot })
   say(`captured ${Object.keys(captured.tree).length} files from ${input.repo} (${captured.baselineSha.slice(0, 12)})`)
 
-  // 2. Lessons from earlier runs are part of the harness the first execution measures, not a thing added
-  //    halfway through: an `e_0` that changes under the run would make every probe comparison meaningless.
+  // Prior experience is improver metadata, never part of the executor tree. Reading it is best-effort: a
+  // config without a library (or an unusual repo name) leaves the oracles with this run's evidence only.
+  let priorExperience: readonly RawContextSource[] = []
+  try {
+    priorExperience = await (deps.loadExperience ?? loadPriorExperience)({
+      ssotRoot,
+      repoName: path.basename(repoPath),
+    })
+  } catch (error) {
+    say(`prior experience unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // 2. Lessons filed during the run are run state: they accumulate in the library (dedupe and cap) and
+  //    reach the oracles through the run's experience notes — the executor tree itself is never rewritten.
   let library: LessonLibrary = EMPTY_LIBRARY
-  let tree: HarnessTree = applyLessonLibrary(captured.tree, library)
+  const experienceNotes: string[] = []
+  let tree: HarnessTree = captured.tree
+
+  /** Prior notes plus what this run has learned so far, so later calls see the run's own lessons. */
+  const currentExperience = (): readonly RawContextSource[] => {
+    if (library.entries.length === 0 && experienceNotes.length === 0) return priorExperience
+    return [
+      ...priorExperience,
+      {
+        path: "experience/in-run/EXPERIENCE.md",
+        body: renderRunExperience({
+          runId,
+          lessons: library.entries.map((entry) => entry.lesson),
+          reflections: experienceNotes,
+        }),
+      },
+    ]
+  }
   let baseline: HarnessBaseline = {
     tree,
     baselineSha: captured.baselineSha,
@@ -378,10 +405,9 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
         if (selection.status === "selected") {
           const kept = selection.candidateId === candidateProbe.id
           if (!kept) {
-            // Restore the harness that was measured, then re-render it: the lesson library is knowledge the run
-            // gained, not part of the edit being undone, so `LongTermMEMORY.md` and the compiled prompt are
-            // rebuilt from the restored tree rather than restored from a snapshot that predates those lessons.
-            tree = applyLessonLibrary(pending.tree, library)
+            // Restore the harness that was measured, and re-render it. Lessons filed during the run are
+            // not part of the edit being undone: they live in the run's experience notes, not in the tree.
+            tree = pending.tree
             baseline = rebaseBaseline(pending.baseline, tree)
             compiled = compilePrompt({ tree, task: input.task })
             inventoryHash = buildToolInventory(tree).hash
@@ -414,20 +440,25 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       body: redactSecrets(entry.body, secrets),
     }))
       if (executionOutcome !== "pass") {
-        const reflection = await reflect({ reflector: roles.reflector, failures: evidence })
+        const reflection = await reflect({
+          reflector: roles.reflector,
+          failures: evidence,
+          experience: currentExperience(),
+        })
         if (reflection.status === "reflected") {
           const added = addLesson(library, reflection.lesson, { at: now().toISOString() })
           library = added.library
+          experienceNotes.push(
+            added.outcome === "added"
+              ? `lesson filed (${reflection.lesson.confidence.level}): ${reflection.lesson.cue}`
+              : `lesson ${added.outcome}: ${reflection.lesson.cue}`,
+          )
           if (added.outcome === "added") {
             lessons += 1
-            // The lesson belongs to the harness from now on: the next execution must mount it, or the loop
-            // measured a harness that never learned what it just filed.
-            tree = applyLessonLibrary(tree, library)
-            baseline = rebaseBaseline(baseline, tree)
-            compiled = compilePrompt({ tree, task: input.task })
             say(`lesson filed (${reflection.lesson.confidence.level}): ${reflection.lesson.cue}`)
           }
         } else {
+          experienceNotes.push(`reflection refused: ${reflection.reason}`)
           say(`reflection refused: ${reflection.reason}`)
         }
       }
@@ -453,6 +484,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
           improver: roles.improver,
           tree,
           evidence,
+          experience: currentExperience(),
         })
 
         const foreign = proposal.status === "proposed" ? outsideCaptured(proposal.tree, tree) : []
@@ -470,7 +502,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
             tree,
             baseline,
           }
-          tree = applyLessonLibrary(proposal.tree, library)
+          tree = proposal.tree
           baseline = rebaseBaseline(baseline, tree)
           compiled = compilePrompt({ tree, task: input.task })
           inventoryHash = buildToolInventory(tree).hash
@@ -501,9 +533,20 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       lastImprovementAccepted = accepted
     }
 
-    // The library is written where a later run would read it: the run directory holds the harness the run
-    // ended with, lessons included.
-    await materialiseTree({ dir: path.join(runDir, "tree"), tree: applyLessonLibrary(tree, library) })
+    // The run directory holds the harness the run ended with: the record of what produced the result.
+    await materialiseTree({ dir: path.join(runDir, "tree"), tree })
+
+    // The run's own experience is improver metadata: it sits beside the tree, never inside it.
+    await mkdir(runDir, { recursive: true })
+    await writeFile(
+      path.join(runDir, "EXPERIENCE.md"),
+      renderRunExperience({
+        runId,
+        lessons: library.entries.map((entry) => entry.lesson),
+        reflections: experienceNotes,
+      }),
+      "utf8",
+    )
 
     // The repository gets the harness the run ended with — but only after the run directory holds it, so an
     // editing mistake cannot destroy the record of what produced it.
@@ -512,7 +555,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       writtenBack = await writeBackHarness({
         repo: input.repo,
         captured: captured.tree,
-        final: applyLessonLibrary(tree, library),
+        final: tree,
         ...(input.ssotRoot === undefined ? {} : { ssotRoot: input.ssotRoot }),
       })
       const changed = writtenBack.written.length
@@ -657,20 +700,15 @@ export function rebaseBaseline(previous: HarnessBaseline, tree: HarnessTree): Ha
  * manifest describes — presence, not only content — and this loop has no way to re-derive a manifest
  * mid-run. Re-basing only `treeSha` and leaving `manifestSha` alone would then be a statement about the
  * repo that is no longer true, so such a proposal is rejected and the reason is recorded instead.
- *
- * `LongTermMEMORY.md` is exempt because the loop owns it: the library is run state, not a captured
- * component.
  */
 function outsideCaptured(next: HarnessTree, previous: HarnessTree): string[] {
   const before = new Set(Object.keys(previous))
   const after = new Set(Object.keys(next))
   const foreign: string[] = []
   for (const path of after) {
-    if (path === LESSON_LIBRARY_PATH) continue
     if (!before.has(path)) foreign.push(`+${path}`)
   }
   for (const path of before) {
-    if (path === LESSON_LIBRARY_PATH) continue
     if (!after.has(path)) foreign.push(`-${path}`)
   }
   return foreign.sort()

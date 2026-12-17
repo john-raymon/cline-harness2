@@ -6,6 +6,7 @@ import { describe, it } from "node:test"
 import { readLedgerFile } from "../src/ledger/ledger.ts"
 import { runHarness } from "../src/run/harness.ts"
 import { FIXTURE_SDK_VERSION } from "./support/evidence-fixture.ts"
+import { astraClient, geminiAnswer, geminiClient, scripted } from "./support/oracle-fixtures.ts"
 import {
   configWith,
   fakeCapture,
@@ -102,7 +103,7 @@ describe("runHarness", () => {
 })
 
 describe("runHarness failure paths", () => {
-  it("files a lesson from a failed execution and writes it into the harness", async () => {
+  it("files a lesson from a failed execution into the run's experience, not the harness", async () => {
     const root = await runRoot()
     const result = await runHarness({
       config: configWith({ root }),
@@ -124,8 +125,87 @@ describe("runHarness failure paths", () => {
     assert.equal(result.reason, "no-improvement")
     assert.equal(result.lessons, 1, "one failure, one lesson")
 
-    const memory = await readFile(path.join(result.runDir, "tree", "LongTermMEMORY.md"), "utf8")
-    assert.match(memory, /move the rule into rules\/<topic>\.md/)
+    const experience = await readFile(path.join(result.runDir, "EXPERIENCE.md"), "utf8")
+    assert.match(experience, /move the rule into rules\/<topic>\.md/)
+    await assert.rejects(
+      readFile(path.join(result.runDir, "tree", "LongTermMEMORY.md"), "utf8"),
+      /ENOENT/,
+      "a filed lesson is improver note-taking, not a change to the executor harness",
+    )
+  })
+
+  it("hands the config's prior experience to the oracles and writes the run's own", async () => {
+    const root = await runRoot()
+    const script = scripted([geminiAnswer("nothing to propose")])
+    const result = await runHarness({
+      config: configWith({ root }),
+      repo: "/repo",
+      task: "fix the failing test",
+      runId: "run-experience",
+      deps: {
+        capture: fakeCapture(TREE),
+        loadSdk: fakeSdk({ text: "the test passes now" }),
+        installedSdkVersion: FIXTURE_SDK_VERSION,
+        evidencePath: path.join(root, "spike-evidence.json"),
+        loadExperience: async () => [
+          { path: "experience/base/EXPERIENCE.md", body: "prior note body\n" },
+        ],
+        oracles: { gemini: geminiClient(script), astra: astraClient(scripted([])) },
+      },
+    })
+
+    assert.equal((script.requests[0]?.stdin ?? "").includes("prior note body"), true)
+    const experience = await readFile(path.join(result.runDir, "EXPERIENCE.md"), "utf8")
+    assert.ok(experience.includes("run: run-experience"))
+    assert.ok(experience.includes("_No lessons filed in this run._"))
+  })
+
+  it("shows the improver the lesson the same run just filed", async () => {
+    const root = await runRoot()
+    const script = scripted([geminiAnswer(LESSON_TEXT), geminiAnswer("no proposal here")])
+    const result = await runHarness({
+      config: configWith({ root }),
+      repo: "/repo",
+      task: "fix the failing test",
+      runId: "run-lesson-immediate",
+      deps: {
+        capture: fakeCapture(TREE),
+        loadSdk: fakeSdk({ text: "gave up" }),
+        installedSdkVersion: FIXTURE_SDK_VERSION,
+        evidencePath: path.join(root, "spike-evidence.json"),
+        grade: () => "fail",
+        oracles: { gemini: geminiClient(script), astra: astraClient(scripted([])) },
+      },
+    })
+
+    assert.equal(result.lessons, 1)
+    const improverPrompt = script.requests[1]?.stdin ?? ""
+    assert.ok(improverPrompt.includes("move the rule into rules/<topic>.md"))
+  })
+
+  it("keeps going when the config's experience cannot be read", async () => {
+    const root = await runRoot()
+    const lines: string[] = []
+    const result = await runHarness({
+      config: configWith({ root }),
+      repo: "/repo",
+      task: "fix the failing test",
+      runId: "run-experience-error",
+      report: (line) => lines.push(line),
+      deps: {
+        capture: fakeCapture(TREE),
+        loadSdk: fakeSdk(),
+        installedSdkVersion: FIXTURE_SDK_VERSION,
+        evidencePath: path.join(root, "spike-evidence.json"),
+        loadExperience: async () => {
+          throw new Error("library unreadable")
+        },
+        oracles: oraclesWith(["no proposal here"]),
+      },
+    })
+
+    assert.ok(lines.some((line) => line.includes("prior experience unavailable: library unreadable")))
+    assert.notEqual(result.outcome, "failed")
   })
 
   it("fails and says why when the session cannot start", async () => {

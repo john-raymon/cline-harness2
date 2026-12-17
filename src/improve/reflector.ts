@@ -37,6 +37,8 @@ export interface ReflectInput {
   readonly reflector: Reflector
   /** The failure rows, as raw files. Reflecting on nothing is refused rather than guessed at. */
   readonly failures: readonly RawContextSource[]
+  /** Prior improver notes (`EXPERIENCE.md` bodies), so the same lesson is not filed twice. */
+  readonly experience?: readonly RawContextSource[]
   readonly ask?: string
   readonly timeoutMs?: number
 }
@@ -147,7 +149,7 @@ export async function reflect(input: ReflectInput): Promise<ReflectionResult> {
 
   const reply = await input.reflector.reflect({
     ask: input.ask === undefined || input.ask.trim().length === 0 ? DEFAULT_REFLECTOR_ASK : input.ask,
-    context: input.failures,
+    context: [...input.failures, ...(input.experience ?? [])],
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })
 
