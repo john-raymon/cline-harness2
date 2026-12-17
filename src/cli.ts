@@ -127,7 +127,12 @@ function executeWithRunHarness(input: CliRunInput, io: CliIo): Promise<CliRunOut
     detail:
       `${result.detail} (run ${result.runId}, ${result.executions} executions, ` +
       `${result.improvements} improvements, ${result.acceptedImprovements} accepted, ` +
-      `${result.writeBack?.written.length ?? 0} file(s) written back)`,
+      `${result.writeBack?.written.length ?? 0} file(s) written back, ` +
+      `${
+        result.promotion.promoted
+          ? `promoted ${result.promotion.entryId ?? "unknown"}`
+          : `not promoted: ${result.promotion.reason ?? "unknown"}`
+      })`,
   }))
 }
 
