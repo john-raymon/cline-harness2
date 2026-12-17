@@ -559,13 +559,14 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
         final: tree,
         ...(input.ssotRoot === undefined ? {} : { ssotRoot: input.ssotRoot }),
       })
-      const changed = writtenBack.written.length
+      const changedCount = writtenBack.written.length + writtenBack.deleted.length
       say(
-        changed === 0
+        changedCount === 0
           ? `write-back: nothing changed (${writtenBack.unchanged.length} file(s) already current)`
-          : `write-back: ${changed} file(s) updated (${writtenBack.written
-              .map((file) => file.path)
-              .join(", ")})`,
+          : `write-back: ${writtenBack.written.length} written, ${writtenBack.deleted.length} deleted (${[
+              ...writtenBack.written.map((file) => file.path),
+              ...writtenBack.deleted.map((file) => file.path),
+            ].join(", ")})`,
       )
       for (const skip of writtenBack.skipped) say(`write-back: skipped ${skip.path} (${skip.reason})`)
     }
