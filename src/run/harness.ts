@@ -116,6 +116,18 @@ export interface SelectionRecord {
   readonly reason?: string
 }
 
+/**
+ * One comparison the Selector made between an improvement's harness and the one it replaced.
+ *
+ * A record exists only when the Selector kept the improvement: that is the moment its harness becomes the
+ * validated harness, the only one allowed to reach the repository or the library.
+ */
+export interface ContrastRecord {
+  readonly improvementId: string
+  /** The candidate the Selector chose; its harness is the validated one. */
+  readonly chosen: string
+}
+
 /** An accepted improvement awaiting the measurement of the harness it produced. */
 interface PendingSelection {
   readonly improvementId: string
@@ -139,6 +151,8 @@ export interface RunHarnessResult {
   readonly lessons: number
   /** What the Selector decided for each accepted improvement, and whether it was reverted. */
   readonly selections: readonly SelectionRecord[]
+  /** The Selector comparisons that kept an improvement — the validations that produced `validatedTree`. */
+  readonly contrasts: readonly ContrastRecord[]
   /** What reached the repository, if write-back ran. */
   readonly writeBack: WriteBackResult | undefined
   /** What the pre-run reset did, when the repository exists on disk to reset. */
@@ -281,6 +295,10 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
   let library: LessonLibrary = EMPTY_LIBRARY
   const experienceNotes: string[] = []
   let tree: HarnessTree = captured.tree
+  // The harness the Selector has actually validated — the only one write-back (and promotion) may persist.
+  // It starts as the captured baseline: an improvement nobody compared is a proposal, not a result.
+  let validatedTree: HarnessTree = captured.tree
+  const contrasts: ContrastRecord[] = []
 
   /** Prior notes plus what this run has learned so far, so later calls see the run's own lessons. */
   const currentExperience = (): readonly RawContextSource[] => {
@@ -440,7 +458,11 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
         })
         if (selection.status === "selected") {
           const kept = selection.candidateId === candidateProbe.id
-          if (!kept) {
+          if (kept) {
+            // The improved harness beat the one it replaced under the same fingerprint: it is validated now.
+            validatedTree = tree
+            contrasts.push({ improvementId: pending.improvementId, chosen: selection.candidateId })
+          } else {
             // Restore the harness that was measured, and re-render it. Lessons filed during the run are
             // not part of the edit being undone: they live in the run's experience notes, not in the tree.
             tree = pending.tree
@@ -594,7 +616,9 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       writtenBack = await writeBackHarness({
         repo: input.repo,
         captured: captured.tree,
-        final: tree,
+        // The validated harness, not the last one proposed: a trailing improvement nobody compared must
+        // not reach the repository. `<runDir>/tree` still records the tree the run actually ended with.
+        final: validatedTree,
         ...(input.ssotRoot === undefined ? {} : { ssotRoot: input.ssotRoot }),
       })
       const changedCount = writtenBack.written.length + writtenBack.deleted.length
@@ -629,6 +653,7 @@ export async function runHarness(input: RunHarnessInput): Promise<RunHarnessResu
       acceptedImprovements: improvements,
       lessons,
       selections,
+      contrasts,
       writeBack: writtenBack,
       reset,
       ledgerPath: path.join(runDir, "ledger.jsonl"),
